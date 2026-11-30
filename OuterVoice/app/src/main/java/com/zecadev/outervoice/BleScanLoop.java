@@ -13,6 +13,7 @@ final class BleScanLoop {
     volatile boolean scanning;
     BleScanLoop(Host h,Radio r){this(h,r,new ArrayDeque<>());}
     BleScanLoop(Host h,Radio r,ArrayDeque<Long> sharedStarts){host=h;radio=r;starts=sharedStarts;}
+    String diagnostics(){return "scanLoop wanted="+wanted+" paused="+paused+" binding="+binding+" scanning="+scanning+" pending="+pending+" generation="+generation+" failures="+failures+" settledAt="+settledAt+" retryAt="+retryAt+" recentStarts="+starts.size();}
     void wanted(boolean on){wanted=on;if(!on)stop();else ensure();}
     void pause(boolean on){paused=on;if(on)stop();else ensure();}
     void recover(long settle){stop();settledAt=host.now()+settle;retryAt=0;ensure();}

@@ -12,7 +12,7 @@ import android.os.*;
 import java.util.*;
 
 final class ButtonScanner implements AutoCloseable {
-    interface Listener{void result(ScanResult r);void status(String s);void radioOff();}
+    interface Listener{void result(ScanResult r);void status(String s);void radioOff();default void woke(String reason){}}
     static volatile ButtonScanner current;
     private static final ArrayDeque<Long> startsBudget=new ArrayDeque<>();
     final String method;
@@ -29,6 +29,9 @@ final class ButtonScanner implements AutoCloseable {
     volatile long stopCompleted;
     volatile long legacyIntents;
     volatile long packets,receiverIntents,piPackets,callbackPackets,emptyIntents,decodeErrors,lastStart,lastReception;
+    private final WakeRecovery.Observer wakeObserver=new WakeRecovery.Observer();
+    private long lastHeartbeat,lastPollError;private int observedState=-1;private Boolean observedInteractive;
+    private long wakeRecoveries;private String lastRepair="not checked";
     volatile int requestResult=-1;volatile boolean receiverVerified,decodedOnMain;
     static PendingIntent token(Context c){return PendingIntent.getBroadcast(c,472,new Intent(c,ButtonScanReceiver.class).setAction(ButtonScanReceiver.ACTION).setData(Uri.parse("outervoice://smart-button/shortcut")),PendingIntent.FLAG_UPDATE_CURRENT|(Build.VERSION.SDK_INT>=31?PendingIntent.FLAG_MUTABLE:0));}
     private static PendingIntent legacyToken(Context c){return PendingIntent.getBroadcast(c,471,new Intent(c,ButtonScanReceiver.class).setAction(ButtonScanReceiver.ACTION),PendingIntent.FLAG_UPDATE_CURRENT|(Build.VERSION.SDK_INT>=31?PendingIntent.FLAG_MUTABLE:0));}
@@ -44,7 +47,7 @@ final class ButtonScanner implements AutoCloseable {
         loop=new BleScanLoop(new BleScanLoop.Host(){
             public long now(){return SystemClock.elapsedRealtime();}
             public void later(Runnable r,long ms){work.postDelayed(r,ms);}
-            public void status(String s){readiness=s;AudioDiagnostics.log(s);if(!closed)listener.status(s);}
+            public void status(String s){readiness=s;BluetoothJournal.event("scan_state",method+" "+s);AudioDiagnostics.log(s);if(!closed)listener.status(s);}
         },new BleScanLoop.Radio(){
             public boolean enabled(){try{
                 BluetoothManager m=(BluetoothManager)app.getSystemService(Context.BLUETOOTH_SERVICE);adapter=m==null?null:m.getAdapter();
@@ -63,24 +66,24 @@ final class ButtonScanner implements AutoCloseable {
                 try{if(scanner!=null&&old!=null)scanner.stopScan(old);}catch(RuntimeException ignored){}
                 stopOrphan(app);scanner=null;
             }
-            public void repair(){if(adapter!=null){StaleGatt.Result r=StaleGatt.replaceIfDead(adapter);if(!"alive".equals(r.text))AudioDiagnostics.log("BLE GATT recovery: "+r.text);}}
+            public void repair(){if(adapter!=null){StaleGatt.Result r=StaleGatt.replaceIfDead(adapter);lastRepair=r.text;BluetoothJournal.event("gatt_service_check",r.text);if(!"alive".equals(r.text))AudioDiagnostics.log("BLE GATT recovery: "+r.text);}}
             public int start(){try{
                 scanner=adapter.getBluetoothLeScanner();if(scanner==null)return requestResult=3;
-                lastStart=SystemClock.elapsedRealtime();List<ScanFilter> filters=Collections.singletonList(new ScanFilter.Builder().setDeviceName("ZEEKR_button").build());
+                lastStart=SystemClock.elapsedRealtime();BluetoothJournal.event("scan_request",method+" low_latency filter=ZEEKR_button");List<ScanFilter> filters=Collections.singletonList(new ScanFilter.Builder().setDeviceName("ZEEKR_button").build());
                 ScanSettings.Builder settings=new ScanSettings.Builder().setScanMode(ScanSettings.SCAN_MODE_LOW_LATENCY).setReportDelay(0);
                 if(PairingMethod.background(method)){
                     // Exact upstream scan settings and mutable, explicit receiver delivery.
                     settings.setMatchMode(ScanSettings.MATCH_MODE_AGGRESSIVE).setCallbackType(ScanSettings.CALLBACK_TYPE_ALL_MATCHES).setLegacy(true);
-                    requestResult=scanner.startScan(filters,settings.build(),intent);
+                    requestResult=scanner.startScan(filters,settings.build(),intent);BluetoothJournal.event("scan_result","PendingIntent result="+requestResult);
                     if(requestResult==0)main.post(()->probeReceiver());return requestResult;
                 }
                 callback=new ScanCallback(){
                     @Override public void onScanResult(int type,ScanResult r){execute(()->deliver(this,r));}
                     @Override public void onBatchScanResults(List<ScanResult> results){execute(()->{for(ScanResult r:results)deliver(this,r);});}
-                    @Override public void onScanFailed(int error){execute(()->{if(!closed&&callback==this){requestResult=error;loop.failed(error);}});}
+                    @Override public void onScanFailed(int error){execute(()->{if(!closed&&callback==this){requestResult=error;BluetoothJournal.event("scan_failure","error="+error);loop.failed(error);}});}
                 };
-                scanner.startScan(filters,settings.build(),callback);return requestResult=0;
-            }catch(RuntimeException e){lastDecode="掃描請求異常："+e.getMessage();return requestResult=3;}}
+                scanner.startScan(filters,settings.build(),callback);BluetoothJournal.event("scan_result","callback request accepted (asynchronous failures remain possible)");return requestResult=0;
+            }catch(RuntimeException e){lastDecode="掃描請求異常："+e.getMessage();BluetoothJournal.event("scan_exception",lastDecode);return requestResult=3;}}
         },startsBudget);
         current=this;work.post(watchDiscovery);
     }
@@ -88,8 +91,10 @@ final class ButtonScanner implements AutoCloseable {
     Handler handler(){return work;}
     void wanted(boolean on){execute(()->loop.wanted(on));}
     void pauseLink(boolean on){execute(()->{linkPaused=on;loop.pause(on||sleeping);});}
-    void park(){execute(()->{sleeping=true;loop.pause(true);});}
-    void wake(){execute(()->{sleeping=false;loop.recover(10_000);loop.pause(linkPaused);});}
+    void park(){execute(()->{BluetoothJournal.event("scanner_park",recoveryFacts());sleeping=true;loop.pause(true);});}
+    void wake(){execute(()->{BluetoothJournal.event("scanner_wake_before",recoveryFacts());sleeping=false;linkPaused=false;wakeRecoveries++;loop.recover(10_000);loop.pause(false);BluetoothJournal.event("scanner_wake_after",recoveryFacts());});}
+    void rebuild(){execute(()->{sleeping=false;linkPaused=false;receiverVerified=false;loop.recover(500);loop.pause(false);});}
+    String recoveryFacts(){return "scanner sleeping="+sleeping+" linkPaused="+linkPaused+" wakeRecoveries="+wakeRecoveries+" lastRepair="+lastRepair+" lastStartElapsed="+lastStart+" lastReceiveElapsed="+lastReception+"\n"+loop.diagnostics();}
     void recover(){execute(()->loop.recover(500));}
     void binding(boolean on){execute(()->{if(on){sleeping=false;linkPaused=false;}loop.binding(on);});}
     boolean running(){return loop.scanning;}
@@ -105,8 +110,8 @@ final class ButtonScanner implements AutoCloseable {
     void receive(Intent value){
         if(Looper.myLooper()!=Looper.getMainLooper()){main.post(()->receive(value));return;}
         if(!PairingMethod.background(method)||!accepts()){stopOrphan(app);return;}
-        try{String tag=value.getStringExtra("ov_receiver_probe");if(tag!=null){if(probe.equals(tag))receiverVerified=true;return;}}
-        catch(RuntimeException e){receiverIntents++;decodeErrors++;lastDecode="系統廣播無法讀取："+e.getClass().getSimpleName();return;}
+        try{String tag=value.getStringExtra("ov_receiver_probe");if(tag!=null){if(probe.equals(tag)){receiverVerified=true;BluetoothJournal.event("receiver_selfcheck","passed; not a BLE button packet");}return;}}
+        catch(RuntimeException e){receiverIntents++;decodeErrors++;lastDecode="系統廣播無法讀取："+e.getClass().getSimpleName();BluetoothJournal.event("receiver_error",lastDecode);return;}
         receiverIntents++;decodedOnMain=true;
         final int error;final ArrayList<ScanResult> results;
         try{
@@ -121,7 +126,7 @@ final class ButtonScanner implements AutoCloseable {
         }catch(RuntimeException e){decodeErrors++;lastDecode="系統廣播讀取失敗："+e.getClass().getSimpleName();SmartButtonsController.note(lastDecode);return;}
         execute(()->{
             if(!accepts())return;
-            if(error!=0){if(loop.scanning){requestResult=error;loop.failed(error);}else lastDecode="已忽略停止掃描後送達的錯誤 "+error;return;}
+            if(error!=0){if(loop.scanning){requestResult=error;BluetoothJournal.event("scan_failure","error="+error);loop.failed(error);}else lastDecode="已忽略停止掃描後送達的錯誤 "+error;return;}
             for(ScanResult result:results){if(result==null)continue;piPackets++;packets++;lastReception=SystemClock.elapsedRealtime();lastDecode="已讀取系統 BLE 廣播";listener.result(result);}
         });
     }
@@ -134,10 +139,26 @@ final class ButtonScanner implements AutoCloseable {
     }
     private final Runnable watchDiscovery=new Runnable(){public void run(){
         if(closed)return;
-        try{if(accepts()&&!sleeping&&adapter!=null&&adapter.isEnabled()){
-            boolean d=adapter.isDiscovering();int p=adapter.getProfileConnectionState(11)*4+adapter.getProfileConnectionState(16);
-            if((discovery&&!d)||(phone>=0&&p!=phone))loop.recover(200);discovery=d;phone=p;
-        }}catch(RuntimeException ignored){}
+        try{
+            if(accepts()){
+                android.os.PowerManager power=(android.os.PowerManager)app.getSystemService(Context.POWER_SERVICE);
+                boolean lit=power==null||power.isInteractive();
+                if(observedInteractive==null||observedInteractive!=lit){BluetoothJournal.event("interactive_poll","interactive="+lit);observedInteractive=lit;}
+                if(lit||!sleeping){
+                    BluetoothManager manager=(BluetoothManager)app.getSystemService(Context.BLUETOOTH_SERVICE);adapter=manager==null?null:manager.getAdapter();
+                    int state=adapter==null?-1:adapter.getState();boolean on=state==BluetoothAdapter.STATE_ON;
+                    if(state!=observedState){BluetoothJournal.event("bluetooth_state_poll","previous="+observedState+" current="+state);if(observedState==BluetoothAdapter.STATE_ON&&!on)listener.radioOff();observedState=state;}
+                    String wake=wakeObserver.sample(SystemClock.elapsedRealtime(),SystemClock.uptimeMillis(),lit,on);
+                    if(!wake.isEmpty()){BluetoothJournal.event("wake_poll",wake);listener.woke(wake);}
+                    if(!sleeping&&lit&&on){
+                        boolean d=adapter.isDiscovering();int p=adapter.getProfileConnectionState(11)*4+adapter.getProfileConnectionState(16);
+                        if(discovery!=d||phone!=p)BluetoothJournal.event("bluetooth_profiles","discovering="+d+" phoneProfiles="+phone+" -> "+p);
+                        if((discovery&&!d)||(phone>=0&&p!=phone))loop.recover(200);discovery=d;phone=p;
+                    }
+                }else wakeObserver.sample(SystemClock.elapsedRealtime(),SystemClock.uptimeMillis(),false,observedState==BluetoothAdapter.STATE_ON);
+                long now=SystemClock.elapsedRealtime();if(lit&&now-lastHeartbeat>=60_000){lastHeartbeat=now;BluetoothJournal.event("heartbeat",facts()+"\n"+recoveryFacts());}
+            }else wakeObserver.reset();
+        }catch(RuntimeException e){long now=SystemClock.elapsedRealtime();if(now-lastPollError>=30_000){lastPollError=now;BluetoothJournal.event("poll_error",e.toString());}}
         work.postDelayed(this,2_000);
     }};
     void close(Runnable cleanup){close(cleanup,null);}

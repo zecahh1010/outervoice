@@ -146,6 +146,8 @@ final class ButtonLink {
         this.listener = listener;
     }
 
+    String diagnostics(){return SmartButtonAd.shortId(address)+" connected="+connected+" ready="+ready+" closed="+closed+" everConnected="+everConnected+" attempts="+attempts+" pendingOps="+ops.size()+" currentOp="+(current==null?"none":current.label);}
+
     boolean isReady() {
         return ready && !closed;
     }

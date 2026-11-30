@@ -1,0 +1,11 @@
+PASS pairing page opens the native connection diagnostics screen
+PASS opening diagnostics preserves controller-owned recording
+PASS wake evidence survives earlier app-process restarts
+PASS problem marker persists the before-recovery scene to private storage
+PASS full UTF-8 diagnostic file includes marked and recent history
+PASS export masks full device addresses and custom names
+PASS export is published in Downloads/OuterVoice
+PASS share uses a readable content URI without sending to any recipient
+PASS app-only receiver recovery does not toggle system Bluetooth
+PASS manual recovery preserves binding, recording and independent mode
+BOUNDARY: native Android UI/export and injected controller state; prior radio tests exercise virtual BLE, not physical Zeekr/VLite.

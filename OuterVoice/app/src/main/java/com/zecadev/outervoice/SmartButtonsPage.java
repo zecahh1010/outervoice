@@ -44,10 +44,10 @@ final class SmartButtonsPage extends LinearLayout {
         space(left,10); state = label("",17,TEAL,false); left.addView(state,new LayoutParams(-1,px(80)));
         audioState = label("",16,MUTED,false); left.addView(audioState,new LayoutParams(-1,px(32)));
         LinearLayout system = new LinearLayout(a);
-        TextView bt=button("系統藍牙"),location=button(Build.VERSION.SDK_INT>=31?"配對診斷":"位置服務"),permissions=button("權限");
+        TextView bt=button("系統藍牙"),location=button("連線診斷"),permissions=button("權限");
         for (TextView b : new TextView[]{bt,location,permissions}) { b.setTextSize(android.util.TypedValue.COMPLEX_UNIT_PX,px(16)); system.addView(b,new LayoutParams(0,px(44),1)); }
         left.addView(system);
-        bt.setOnClickListener(v->open(Settings.ACTION_BLUETOOTH_SETTINGS)); location.setOnClickListener(v->{if(Build.VERSION.SDK_INT>=31){TextView details=label(SmartButtonsService.diagnostics(),15,WHITE,false);details.setTextIsSelectable(true);details.setPadding(px(16),px(8),px(16),px(8));ScrollView scroll=new ScrollView(activity);scroll.addView(details);new AlertDialog.Builder(activity).setTitle("靈動貼配對診斷").setView(scroll).setNeutralButton("位置服務",(d,w)->open(Settings.ACTION_LOCATION_SOURCE_SETTINGS)).setPositiveButton("關閉",null).show();}else open(Settings.ACTION_LOCATION_SOURCE_SETTINGS);});
+        bt.setOnClickListener(v->open(Settings.ACTION_BLUETOOTH_SETTINGS)); location.setOnClickListener(v->activity.startActivity(new Intent(activity,BluetoothDiagnosticsActivity.class)));
         permissions.setOnClickListener(v->{ try { a.startActivity(new Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS,android.net.Uri.parse("package:"+a.getPackageName()))); } catch (RuntimeException e) { toast("無法開啟權限設定"); } });
         ScrollView scroll = new ScrollView(a); scroll.setFillViewport(true); addView(scroll,new LayoutParams(0,-1,1));
         devices=col(); scroll.addView(devices); refresh();

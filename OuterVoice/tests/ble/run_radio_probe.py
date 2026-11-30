@@ -10,6 +10,7 @@ def control(path):
     with urllib.request.urlopen('http://127.0.0.1:8878'+path,timeout=8) as response:return response.read().decode()
 
 baseline='--baseline' in sys.argv
+wake='--wake' in sys.argv
 out=root/'OuterVoice/build'/('baseline-radio-console.txt' if baseline else 'dual-radio-console.txt')
 remote='/sdcard/Android/data/com.zecadev.outervoice/files/v163-radio/'
 run('shell','rm','-f',remote+'phase.txt',remote+'ack.txt')
@@ -17,6 +18,7 @@ control('/stop')
 with out.open('w',encoding='utf-8') as stream:
     args=[str(adb),'-s','emulator-5556','shell','am','instrument','-w']
     if baseline:args+=['-e','baseline','true']
+    if wake:args+=['-e','wake','true']
     args+=['com.zecadev.outervoice.probe/.RadioProbe']
     proc=subprocess.Popen(args,stdout=stream,stderr=subprocess.STDOUT)
     seen=set();deadline=time.monotonic()+180

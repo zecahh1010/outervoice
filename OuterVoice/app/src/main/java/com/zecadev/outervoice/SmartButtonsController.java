@@ -30,9 +30,13 @@ final class SmartButtonsController extends ContextWrapper {
     private BluetoothAdapter adapter;private ButtonScanner scanner;private ButtonLink link;private VoiceSession voice;
     private volatile boolean destroyed;private boolean pausedScan,sleeping,switching;
     private String queuedAction=SYNC;
+    private final WakeRecovery wakeRecovery=new WakeRecovery();
+    private final Map<String,Integer> seenAdvertisements=new HashMap<>();
+    private final Map<String,Long> lastSeen=new HashMap<>();
+    private long wakeCount;private String lastWake="none";
     private static final class Last{int gesture;boolean notification;long at;Last(int g,boolean n,long t){gesture=g;notification=n;at=t;}}
     static synchronized void note(String message){
-        trace.addLast(message);while(trace.size()>35)trace.removeFirst();AudioDiagnostics.log("Smart buttons: "+message);
+        BluetoothJournal.event("controller",message);trace.addLast(message);while(trace.size()>35)trace.removeFirst();AudioDiagnostics.log("Smart buttons: "+message);
     }
     static synchronized String diagnostics(){
         StringBuilder out=new StringBuilder(instance.scanner.facts()).append("\n\n").append(status).append("\n\n掃描：").append(scanStatus).append("\n掃描結果：").append(packets)
@@ -58,7 +62,8 @@ final class SmartButtonsController extends ContextWrapper {
         scanner=new ButtonScanner(this,new ButtonScanner.Listener(){
             public void result(ScanResult r){offer(r);}
             public void status(String s){scanStatus=s;refreshStatus();}
-            public void radioOff(){if(link!=null)link.close("Bluetooth off detected by polling");main.post(()->voice.cancelIfOwned(SmartButtonsController.this));}
+            public void radioOff(){wakeRecovery.paused();if(link!=null)link.close("Bluetooth off detected by polling");pausedScan=true;scanner.pauseLink(true);note("Bluetooth off detected by polling; pause latch set");main.post(()->voice.cancelIfOwned(SmartButtonsController.this));}
+            public void woke(String reason){resumeWake(reason,true);}
         });
     }
     void action(String action){
@@ -85,8 +90,32 @@ final class SmartButtonsController extends ContextWrapper {
         action(STOP);voice.cancelIfOwned(this);
     }
     void foregroundLost(){voice.cancelIfOwned(this);}
+    private void resumeWake(String reason,boolean force){
+        if(!wakeRecovery.resume(SystemClock.elapsedRealtime(),force)){BluetoothJournal.event("wake_duplicate",reason);startScan();return;}
+        BluetoothJournal.event("wake_resume",reason+" controller_sleeping="+sleeping+" controller_paused="+pausedScan);
+        sleeping=false;pausedScan=false;wakeCount++;lastWake=reason;
+        if(link!=null)link.close("wake recovery: "+reason);
+        scanner.wake();startScan();
+    }
+    String snapshot(){
+        StringBuilder out=new StringBuilder("Controller sleeping="+sleeping+" pausedScan="+pausedScan+" switching="+switching+" wakePending="+wakeRecovery.pending()+
+            " wakeCount="+wakeCount+" lastWake="+lastWake+"\n"+scanner.facts()+"\n"+scanner.recoveryFacts()+
+            "\nGATT: "+(link==null?"no active link (standby advertisements may still work)":link.diagnostics()));
+        for(String address:SmartButtonStore.devices(this))out.append("\nDevice ").append(SmartButtonAd.shortId(address)).append(" lastSeenElapsed=").append(lastSeen.get(address))
+            .append(" counter=").append(SmartButtonStore.prefs(this).getInt("counter."+address,-1)).append(" battery=").append(SmartButtonStore.prefs(this).getInt("battery."+address,-1))
+            .append(" singleAction=").append(SmartButtonStore.action(this,address)).append(" connection=").append(connections.get(address));
+        return out.toString();
+    }
+    String captureSnapshot(){
+        if(Looper.myLooper()==scanner.handler().getLooper())return snapshot();
+        java.util.concurrent.CountDownLatch ready=new java.util.concurrent.CountDownLatch(1);String[] result={"BLE handler did not respond within 1800 ms"};
+        scanner.execute(()->{try{result[0]=snapshot();}finally{ready.countDown();}});
+        try{ready.await(1800,java.util.concurrent.TimeUnit.MILLISECONDS);}catch(InterruptedException e){Thread.currentThread().interrupt();}return result[0];
+    }
     private void handle(String action,Intent scanIntent){
         if(destroyed||switching)return;
+        if(SYNC.equals(action)&&listening()){PowerManager p=(PowerManager)getSystemService(POWER_SERVICE);if(p!=null&&p.isInteractive()&&(sleeping||pausedScan||wakeRecovery.pending()))resumeWake("app_resume",false);}
+        if(RECOVER.equals(action)){BluetoothJournal.event("manual_recovery_before",snapshot());sleeping=false;pausedScan=false;if(link!=null)link.close("manual receiver rebuild");scanner.rebuild();startScan();BluetoothJournal.event("manual_recovery_requested","own scan/GATT only; system Bluetooth unchanged");return;}
         if(STOP.equals(action)){endPair("已停止靈動貼");scanner.wanted(false);if(link!=null)link.close("listener stopped");status="已停止靈動貼";return;}
         if(CHANGE_METHOD.equals(action)){endPair("已切換 · "+PairingMethod.label(scanner.method));startScan();return;}
         if(link!=null&&!SmartButtonStore.devices(this).contains(link.address)&&(!link.binding||link.wasReady()))link.close("forgotten");
@@ -113,7 +142,7 @@ final class SmartButtonsController extends ContextWrapper {
     private final Runnable park=()->{
         PowerManager p=(PowerManager)getSystemService(POWER_SERVICE);
         if(!pairing&&p!=null&&!p.isInteractive()){
-            sleeping=true;scanner.park();if(link!=null)link.close("head unit sleeping");main.post(()->voice.cancelIfOwned(SmartButtonsController.this));status="車機休眠 · 亮屏後自動恢復接收";
+            wakeRecovery.paused();sleeping=true;BluetoothJournal.event("park","40s screen-dark timeout; releasing own BLE");scanner.park();if(link!=null)link.close("head unit sleeping");main.post(()->voice.cancelIfOwned(SmartButtonsController.this));status="車機休眠 · 亮屏後自動恢復接收";
         }
     };
     private void offer(ScanResult result){
@@ -125,12 +154,15 @@ final class SmartButtonsController extends ContextWrapper {
             if(!bound&&!Accessory.BUTTON.bleName.equals(name))return;
             buttonPackets++;SmartButtonAd.Advert ad=SmartButtonAd.parse(record==null?null:record.getBytes(),Accessory.BUTTON);
             if(ad==null){if(pairing){pairPhase="已偵測靈動貼，但廣播格式未能辨認";refreshStatus();}note("unreadable advertisement "+SmartButtonAd.shortId(address));return;}
+            long received=SystemClock.elapsedRealtime();lastSeen.put(address,received);
+            int diagCode=ad.counter*16+ad.gesture;boolean fresh=!seenAdvertisements.containsKey(address)||seenAdvertisements.get(address)!=diagCode;
+            if(fresh){if(seenAdvertisements.size()>64)seenAdvertisements.clear();seenAdvertisements.put(address,diagCode);BluetoothJournal.event("advertisement",SmartButtonAd.shortId(address)+" counter="+ad.counter+" gesture="+ad.gesture+" bound="+bound+" battery="+ad.battery);}
             if(ad.gesture==SmartButtonAd.LONG)longPresses++;
             if(pairing){pairPhase=ad.gesture==SmartButtonAd.LONG?"已偵測靈動貼 · 正在連線":"已偵測靈動貼 · 請長按至背光閃動";refreshStatus();}
             if(bound){
                 if(ad.battery>=0)SmartButtonStore.prefs(this).edit().putInt("battery."+address,ad.battery).apply();
                 int previous=counters.containsKey(address)?counters.get(address):SmartButtonStore.prefs(this).getInt("counter."+address,-1);
-                if(!SmartButtonAd.isNew(ad.counter,previous))return;
+                if(!SmartButtonAd.isNew(ad.counter,previous)){if(fresh)BluetoothJournal.event("counter_ignored",SmartButtonAd.shortId(address)+" received="+ad.counter+" previous="+previous);return;}
                 counters.put(address,ad.counter);SmartButtonStore.prefs(this).edit().putInt("counter."+address,ad.counter).apply();
                 if(pairing){if(ad.gesture==SmartButtonAd.LONG)endPair("這個靈動貼已配對");return;}
                 press(address,ad.gesture,false);
@@ -178,21 +210,21 @@ final class SmartButtonsController extends ContextWrapper {
         if(gesture!=SmartButtonAd.SINGLE&&gesture!=SmartButtonAd.DOUBLE)return;
         long now=SystemClock.elapsedRealtime();Last last=presses.get(address);
         if(last!=null&&SmartButtonAd.samePress(last.gesture,last.notification,last.at,gesture,notification,now))return;
-        presses.put(address,new Last(gesture,notification,now));
+        BluetoothJournal.event("button_action",SmartButtonAd.shortId(address)+" gesture="+gesture+" source="+(notification?"GATT":"advertisement"));presses.put(address,new Last(gesture,notification,now));
         if(!SmartButtonStore.prefs(this).getBoolean("enabled",false)||!SmartButtonStore.devices(this).contains(address))return;
         status=SmartButtonStore.name(this,address)+(gesture==SmartButtonAd.DOUBLE?" · 雙擊":" · 單擊");
         main.post(()->SmartButtonsService.withForeground(this,()->{if(listening()&&SmartButtonStore.devices(this).contains(address))SmartButtonActions.run(this,this,address,gesture);}));
     }
     private final BroadcastReceiver bluetooth=new BroadcastReceiver(){public void onReceive(Context c,Intent i){scanner.execute(()->{
-        String action=i.getAction();
-        if(Intent.ACTION_SCREEN_OFF.equals(action)){scanner.handler().removeCallbacks(park);scanner.handler().postDelayed(park,40_000);return;}
+        String action=i.getAction();BluetoothJournal.event("system_broadcast",action+" state="+i.getIntExtra(BluetoothAdapter.EXTRA_STATE,-1));
+        if(Intent.ACTION_SCREEN_OFF.equals(action)){wakeRecovery.paused();scanner.handler().removeCallbacks(park);scanner.handler().postDelayed(park,40_000);return;}
         if(Intent.ACTION_SCREEN_ON.equals(action)||Intent.ACTION_USER_PRESENT.equals(action)){
-            scanner.handler().removeCallbacks(park);if(sleeping||Intent.ACTION_SCREEN_ON.equals(action)){sleeping=false;if(link!=null)link.close("head unit woke");scanner.wake();startScan();}return;
+            scanner.handler().removeCallbacks(park);resumeWake(action,Intent.ACTION_SCREEN_ON.equals(action)||sleeping||pausedScan);return;
         }
         if(android.location.LocationManager.MODE_CHANGED_ACTION.equals(action)){if(SmartButtonPermissions.locationSwitchRequired(Build.VERSION.SDK_INT,getApplicationInfo().targetSdkVersion,scanner.method)){scanner.recover();startScan();}return;}
         if(BluetoothAdapter.ACTION_DISCOVERY_FINISHED.equals(action)){scanner.recover();startScan();return;}
         int state=i.getIntExtra(BluetoothAdapter.EXTRA_STATE,-1);
-        if(state==BluetoothAdapter.STATE_ON){pausedScan=false;scanner.wake();startScan();}
-        else if(state==BluetoothAdapter.STATE_TURNING_OFF){pausedScan=true;scanner.pauseLink(true);if(link!=null)link.close("Bluetooth off");pausedScan=true;main.post(()->voice.cancelIfOwned(SmartButtonsController.this));status="藍牙已關閉";}
+        if(state==BluetoothAdapter.STATE_ON){resumeWake("bluetooth_state_on",true);}
+        else if(state==BluetoothAdapter.STATE_TURNING_OFF||state==BluetoothAdapter.STATE_OFF){wakeRecovery.paused();if(link!=null)link.close("Bluetooth off");pausedScan=true;scanner.pauseLink(true);main.post(()->voice.cancelIfOwned(SmartButtonsController.this));status="藍牙已關閉";}
     });}};
 }

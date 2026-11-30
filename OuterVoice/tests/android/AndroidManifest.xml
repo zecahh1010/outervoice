@@ -7,4 +7,5 @@
     <instrumentation android:name=".PairingProbe" android:targetPackage="com.zecadev.outervoice" />
     <instrumentation android:name=".RadioProbe" android:targetPackage="com.zecadev.outervoice" />
     <instrumentation android:name=".ColdProbe" android:targetPackage="com.zecadev.outervoice" />
+    <instrumentation android:name=".BluetoothDiagnosticsProbe" android:targetPackage="com.zecadev.outervoice" />
 </manifest>

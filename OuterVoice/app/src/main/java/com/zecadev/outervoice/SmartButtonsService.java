@@ -12,13 +12,14 @@ import java.util.*;
 
 /** Audio/lifetime notification. Bluetooth is installed by Application and the receiver independently. */
 public final class SmartButtonsService extends Service {
-    static final String PAIR="pair",CANCEL_PAIR="cancel_pair",STOP="stop",SYNC="sync",CHANGE_METHOD="change_method";
+    static final String PAIR="pair",CANCEL_PAIR="cancel_pair",STOP="stop",SYNC="sync",CHANGE_METHOD="change_method",RECOVER="recover";
     static volatile String status="未啟用靈動貼",scanStatus="尚未開始掃描",pairPhase="";
     static volatile boolean pairing;
     static volatile long packets,buttonPackets,longPresses;
     static final Map<String,String> connections=new java.util.concurrent.ConcurrentHashMap<>();
     private static final ArrayDeque<Runnable> waiting=new ArrayDeque<>();
-    private static boolean active;
+    private static volatile boolean active;
+    static boolean activeForDiagnostics(){return active;}
     static String diagnostics(){return SmartButtonsController.install(currentContext()).diagnostics();}
     private static Context application;
     static void remember(Context c){application=c.getApplicationContext();}
@@ -41,7 +42,7 @@ public final class SmartButtonsService extends Service {
         if(waiting.size()<8)waiting.addLast(action);command(c,SYNC);
     }
     @Override public IBinder onBind(Intent i){return null;}
-    @Override public void onCreate(){super.onCreate();remember(this);foreground();active=true;}
+    @Override public void onCreate(){super.onCreate();remember(this);foreground();active=true;BluetoothJournal.event("foreground_start","audio/button action service created");}
     private void foreground(){
         NotificationManager nm=(NotificationManager)getSystemService(NOTIFICATION_SERVICE);nm.createNotificationChannel(new NotificationChannel("smart_buttons","靈動貼",NotificationManager.IMPORTANCE_LOW));
         PendingIntent open=PendingIntent.getActivity(this,71,new Intent(this,MainActivity.class).putExtra("tab","buttons"),PendingIntent.FLAG_UPDATE_CURRENT|PendingIntent.FLAG_IMMUTABLE);
@@ -59,5 +60,5 @@ public final class SmartButtonsService extends Service {
         foreground();SmartButtonsController.install(this).action(action);
         while(!waiting.isEmpty())waiting.removeFirst().run();return START_NOT_STICKY;
     }
-    @Override public void onDestroy(){active=false;waiting.clear();SmartButtonsController.install(this).foregroundLost();stopForeground(true);super.onDestroy();}
+    @Override public void onDestroy(){BluetoothJournal.event("foreground_stop","BLE controller remains process-owned");active=false;waiting.clear();SmartButtonsController.install(this).foregroundLost();stopForeground(true);super.onDestroy();}
 }

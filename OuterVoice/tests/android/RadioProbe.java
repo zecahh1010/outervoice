@@ -12,7 +12,7 @@ import java.util.*;
 
 /** Real Android BLE-stack test against the isolated netsim/Bumble peripheral. No ScanResult injection. */
 public final class RadioProbe extends Instrumentation {
-    private Context c;private Object voice,scanner;private boolean baseline;private File dir;
+    private Context c;private Object voice,scanner;private boolean baseline,wake;private File dir;
     private final StringBuilder report=new StringBuilder();private final Map<String,Map<String,?>> backup=new HashMap<>();
     private static final String ADDRESS="F0:F1:F2:F3:F4:63";
     interface Task{void run()throws Exception;}interface Condition{boolean ok()throws Exception;}
@@ -45,7 +45,7 @@ public final class RadioProbe extends Instrumentation {
     }
     private void command(String action)throws Exception{ui(()->stat("SmartButtonsService","command",new Class<?>[]{Context.class,String.class},c,action));}
     private void restore(){for(String key:backup.keySet()){SharedPreferences.Editor e=prefs(key).edit().clear();for(Map.Entry<String,?> item:backup.get(key).entrySet()){Object v=item.getValue();if(v instanceof String)e.putString(item.getKey(),(String)v);else if(v instanceof Boolean)e.putBoolean(item.getKey(),(Boolean)v);else if(v instanceof Integer)e.putInt(item.getKey(),(Integer)v);else if(v instanceof Long)e.putLong(item.getKey(),(Long)v);else if(v instanceof Float)e.putFloat(item.getKey(),(Float)v);}e.commit();}}
-    @Override public void onCreate(Bundle b){super.onCreate(b);baseline=b!=null&&"true".equals(b.getString("baseline"));start();}
+    @Override public void onCreate(Bundle b){super.onCreate(b);baseline=b!=null&&"true".equals(b.getString("baseline"));wake=b!=null&&"true".equals(b.getString("wake"));start();}
     @Override public void onStart(){new Thread(()->{Bundle result=new Bundle();try{
         c=getTargetContext();dir=new File(c.getExternalFilesDir(null),"v163-radio");dir.mkdirs();
         for(String key:new String[]{"smart_buttons","speaking","floating"})backup.put(key,new HashMap<>(prefs(key).getAll()));
@@ -75,6 +75,16 @@ public final class RadioProbe extends Instrumentation {
                 if(shortcut){check((Boolean)field(scanner,"decodedOnMain"),"system PendingIntent Bundle decoded on receiver/main looper");check((Long)field(scanner,"piPackets")>0,"actual OS BLE PendingIntent results reach controller");}
                 else check((Long)field(scanner,"callbackPackets")>0,"actual OS ScanCallback results reach controller");
             }
+            if(wake&&!baseline){
+                android.content.BroadcastReceiver events=(android.content.BroadcastReceiver)field(controller,"bluetooth");
+                ui(()->events.onReceive(c,new Intent(android.bluetooth.BluetoothAdapter.ACTION_STATE_CHANGED).putExtra(android.bluetooth.BluetoothAdapter.EXTRA_STATE,android.bluetooth.BluetoothAdapter.STATE_TURNING_OFF)));Thread.sleep(250);
+                check((Boolean)field(controller,"pausedScan")&&(Boolean)field(scanner,"linkPaused"),method+" reproduces the pre-wake pause latch");
+                ui(()->events.onReceive(c,new Intent(Intent.ACTION_USER_PRESENT)));
+                await(()->!(Boolean)field(controller,"pausedScan")&&!(Boolean)field(scanner,"linkPaused")&&(Boolean)field(field(scanner,"loop"),"scanning"),25000,"resume after missing STATE_ON/SCREEN_ON");
+                await(()->{Object reconnected=field(controller,"link");return reconnected!=null&&(Boolean)call(reconnected,"isReady",new Class<?>[0]);},15000,"actual GATT reconnection after wake");
+                check(true,method+" resumes real BLE/GATT with USER_PRESENT alone and no Bluetooth toggle");
+                check(prefs("smart_buttons").getString("devices","").contains(ADDRESS),method+" wake recovery preserves saved binding");
+            }
             c.stopService(new Intent().setClassName(c,"com.zecadev.outervoice.SmartButtonsService"));Thread.sleep(500);
             if(baseline){check((Boolean)field(scanner,"closed"),"1.6.1 service destruction also destroys BLE listener");phase(method+"-stop");continue;}
             check(!(Boolean)field(scanner,"closed"),method+" BLE runtime survives foreground-service destruction");
@@ -86,6 +96,6 @@ public final class RadioProbe extends Instrumentation {
         }
         report.append("BOUNDARY: actual Android Bluetooth stack and a virtual netsim/Bumble peripheral, not physical Zeekr/VLite firmware.\n");result.putString("result","PASS");
     }catch(Throwable e){report.append("FAIL ").append(e).append('\n');StringWriter sw=new StringWriter();e.printStackTrace(new PrintWriter(sw));report.append(sw);result.putString("result","FAIL");}
-    finally{try{if(voice!=null)ui(()->call(voice,"cancel",new Class<?>[0]));if(c!=null){command("stop");c.stopService(new Intent().setClassName(c,"com.zecadev.outervoice.FloatingPanelService"));Thread.sleep(700);restore();}if(dir!=null){try(FileOutputStream out=new FileOutputStream(new File(dir,baseline?"baseline-radio.txt":"dual-radio.txt"))){out.write(report.toString().getBytes("UTF-8"));}try(FileOutputStream out=new FileOutputStream(new File(dir,"phase.txt"))){out.write("DONE".getBytes("UTF-8"));}}}catch(Exception e){report.append("cleanup ").append(e);}result.putString("report",report.toString());finish("PASS".equals(result.getString("result"))?Activity.RESULT_OK:Activity.RESULT_CANCELED,result);}
+    finally{try{if(voice!=null)ui(()->call(voice,"cancel",new Class<?>[0]));if(c!=null){command("stop");c.stopService(new Intent().setClassName(c,"com.zecadev.outervoice.FloatingPanelService"));Thread.sleep(700);restore();}if(dir!=null){try(FileOutputStream out=new FileOutputStream(new File(dir,baseline?"baseline-radio.txt":wake?"wake-radio.txt":"dual-radio.txt"))){out.write(report.toString().getBytes("UTF-8"));}try(FileOutputStream out=new FileOutputStream(new File(dir,"phase.txt"))){out.write("DONE".getBytes("UTF-8"));}}}catch(Exception e){report.append("cleanup ").append(e);}result.putString("report",report.toString());finish("PASS".equals(result.getString("result"))?Activity.RESULT_OK:Activity.RESULT_CANCELED,result);}
     },"radio-probe").start();}
 }

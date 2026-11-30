@@ -1,6 +1,6 @@
 # Outer Voice
 
-Native Android app for a 1024 × 600 head unit. Version 1.6.3 (build 17), package `com.zecadev.outervoice`, Android 9/API 28 or later. Signed with the existing update certificate.
+Native Android app for a 1024 × 600 head unit. Version 1.6.4 (build 18), package `com.zecadev.outervoice`, Android 9/API 28 or later. Signed with the existing update certificate.
 
 See [1.5.1 car-test fixes](release-notes-v1.5.1.md) for independent 靈動貼 actions, BLE pairing and 0..+24 dB exterior digital gain. See [validation](validation-v1.5.1.md) for emulator evidence and car-only checks.
 
@@ -9,6 +9,8 @@ Version 1.5.1 keeps the overlay on the 靈動貼 tab, repairs BLE sleep/wake reg
 Version 1.5.2 uses speaking labels: 原始／相容, 低延遲傳聲 and 標準麥克風. This is an external-speaking app; MiclessKaraoke is a technical capture/routing reference, not a karaoke feature. See [1.5.2 notes](release-notes-v1.5.2.md).
 
 Version 1.6.3 adds two saved choices under 設定 → 靈動貼 → 配對方式: Zeekr Shortcut background reception (PendingIntent) and v1.5.0 compatibility (ScanCallback). Android 12+ Shortcut mode requests Nearby Devices; compatibility mode also needs location permission/services. Bindings and audio/action settings are shared and retained. See [release notes](release-notes-v1.6.3.md), [investigation](pairing-investigation-v1.6.3.md) and [validation](validation-v1.6.3.md).
+
+Version 1.6.4 fixes a missed-wake scan-pause latch in both methods and adds **設定 → 靈動貼 → 連線診斷**. If the button becomes unresponsive, use **標記剛才無反應** before toggling Bluetooth. Update the report after recovery and save/share it from **下載／OuterVoice**. A bounded private journal survives App restarts; **重新建立接收** rebuilds only this App's scanner/GATT. See [release notes](release-notes-v1.6.4.md), [sleep investigation](sleep-investigation-v1.6.4.md) and [validation](validation-v1.6.4.md).
 
 ## Settings navigation
 
@@ -56,7 +58,7 @@ Run the pure Java WAV, smart-button protocol and digital-gain tests:
 powershell -NoProfile -ExecutionPolicy Bypass -File .\build.ps1 -TestOnly
 ```
 
-Build output: `dist/OuterVoice-1.6.3.apk`. The script verifies its signature and alignment and writes `dist/SHA256.txt`. Build on the normal Windows host if a restricted sandbox blocks Java SDK access.
+Build output: `dist/OuterVoice-1.6.4.apk`. The script verifies its signature and alignment and writes `dist/SHA256.txt`. Build on the normal Windows host if a restricted sandbox blocks Java SDK access.
 
 Run `./package-source.ps1` after building to package corresponding sources/tests and update the APK/source hashes.
 

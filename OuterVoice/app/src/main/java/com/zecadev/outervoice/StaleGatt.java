@@ -58,6 +58,15 @@ final class StaleGatt {
         }
     }
 
+    /** Read-only diagnostic: never replaces a binder or changes Bluetooth state. */
+    static String inspect(BluetoothAdapter adapter){
+        if(adapter==null)return "no adapter";
+        try{Field f=BluetoothAdapter.class.getDeclaredField("mManagerService");f.setAccessible(true);Object manager=f.get(adapter);
+            Method getGatt=Class.forName("android.bluetooth.IBluetoothManager").getMethod("getBluetoothGatt");Object service=getGatt.invoke(manager);
+            return "manager="+manager.getClass().getName()+" gatt="+(service==null?"none":service.getClass().getName()+" alive="+alive(service));
+        }catch(Throwable e){return "inspection unavailable: "+e.getClass().getSimpleName();}
+    }
+
     /** 手里那份活着就什么都不动。走隐藏接口，不让看就说不让看，不抛。 */
     static Result replaceIfDead(BluetoothAdapter adapter) {
         try {
